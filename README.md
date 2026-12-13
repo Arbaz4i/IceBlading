@@ -21,9 +21,9 @@ IceBlading is a fast-paced, responsive ice-skiing arcade game built for seamless
 • Frontend: HTML5 Canvas / CSS3 (Responsive Grid & Flexbox) / JavaScript (ES6+)
 • Styling: Mobile-first responsive media queries
 
-##🚀 Getting Started
+##  🚀 Getting Started
 
-bash
+# bash
 # Clone the repository
 git clone https://github.com/Arbaz4i/IceBlading.git
 
