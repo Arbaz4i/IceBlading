@@ -18,7 +18,7 @@ import { SkiAudioEngine } from './audio.js';
 
 const params = new URLSearchParams(window.location.search);
 
-const canvas = document.getElementById('viewport');
+const canvas = /** @type {HTMLCanvasElement | null} */ (document.getElementById('viewport'));
 const ui = {
   loader: document.getElementById('loader'),
   loaderMsg: document.getElementById('loaderMsg'),
@@ -52,6 +52,7 @@ const ui = {
   compassRibbon: document.getElementById('compassRibbon'),
   controlsHint: document.getElementById('controlsHint'),
   dropMenu: document.getElementById('dropMenu'),
+  btnZoneMenu: document.getElementById('btnZoneMenu'),
   btnSound: document.getElementById('btnSound'),
   btnCam: document.getElementById('btnCam'),
   btnLight: document.getElementById('btnLight'),
@@ -59,7 +60,6 @@ const ui = {
   btnReplay: document.getElementById('btnReplay'),
   btnAvyToggle: document.getElementById('btnAvyToggle'),
   btnAvy: document.getElementById('btnAvy'),
-  btnHeadSteer: document.getElementById('btnHeadSteer'),
   btnReset: document.getElementById('btnReset'),
   btnHelp: document.getElementById('btnHelp'),
   btnSettings: document.getElementById('btnSettings'),
@@ -69,9 +69,9 @@ const ui = {
   qualGroup: document.getElementById('qualGroup'),
   setQualLabel: document.getElementById('setQualLabel'),
   setQualDetail: document.getElementById('setQualDetail'),
-  setVolSlider: document.getElementById('setVolSlider'),
+  setVolSlider: /** @type {HTMLInputElement | null} */ (document.getElementById('setVolSlider')),
   setVolVal: document.getElementById('setVolVal'),
-  setSensSlider: document.getElementById('setSensSlider'),
+  setSensSlider: /** @type {HTMLInputElement | null} */ (document.getElementById('setSensSlider')),
   setSensVal: document.getElementById('setSensVal'),
   setInvertY: document.getElementById('setInvertY'),
   setMotionBlur: document.getElementById('setMotionBlur'),
@@ -81,10 +81,12 @@ const ui = {
   fpsChip: document.getElementById('fpsChip'),
   lockHint: document.getElementById('lockHint'),
   startOverlay: document.getElementById('startOverlay'),
+  btnStart: document.getElementById('btnStart'),
   rawRecPill: document.getElementById('rawRecPill'),
   rawRecTime: document.getElementById('rawRecTime'),
   rawRecMeta: document.getElementById('rawRecMeta'),
 };
+document.body.dataset.state = 'loading';
 
 const autoCaptureMode = params.get('autoCapture') === '1';
 
@@ -140,13 +142,26 @@ const gl2Context = canvas?.getContext('webgl2', {
   powerPreference: 'high-performance',
   preserveDrawingBuffer: autoCaptureMode,
 });
-if (!gl2Context) {
+if (!canvas || !gl2Context) {
   showWebGLFallback(
     'WebGL2 Required',
     'Chamonix Ski Sim requires a browser and GPU with WebGL2 enabled. Please enable hardware acceleration or try a supported browser.'
   );
   throw new Error('WebGL2 context unavailable');
 }
+
+let glRendererStr = '';
+try {
+  const dbgExt = gl2Context.getExtension('WEBGL_debug_renderer_info');
+  glRendererStr = String(
+    dbgExt
+      ? gl2Context.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL)
+      : gl2Context.getParameter(gl2Context.RENDERER)
+  );
+} catch (_e) {
+  glRendererStr = String(gl2Context.getParameter(gl2Context.RENDERER) || '');
+}
+const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(glRendererStr);
 
 let renderer;
 try {
@@ -177,11 +192,11 @@ canvas.addEventListener('webglcontextrestored', () => {
   const banner = document.getElementById('webglFallbackBanner');
   if (banner) banner.style.display = 'none';
 });
-let DPR = autoCaptureMode ? 1 : Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+let DPR = autoCaptureMode ? 1 : (isSoftwareGl ? 0.65 : Math.min(2, Math.max(1, window.devicePixelRatio || 1)));
 renderer.setPixelRatio(DPR);
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = !isSoftwareGl;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
@@ -231,7 +246,9 @@ let hoverLastX = null;
 let hoverLastY = null;
 let hoverNormX = 0; // [-1..+1] horizontal position for gentle unlocked edge-pan
 let hoverInsideCanvas = false;
-let started = params.has('autostart') || params.has('zone') || params.has('cam') || params.has('light') || params.has('demo');
+let started = params.get('autostart') === '1' || params.has('zone') || params.has('cam') || params.has('light') || params.has('demo');
+let _bootReady = false;
+let _lastBodyState = 'loading';
 
 // Line-Scout Helicopter Cam (`V`) state
 let scoutActive = false;
@@ -322,6 +339,13 @@ function applyQualityTier(tier, silent = true) {
     activeSkipBloom = true;
   }
 
+  if (isSoftwareGl) {
+    targetDpr = autoCaptureMode ? 1 : 0.65;
+    targetMsaa = 0;
+    activeSkipGodRays = true;
+    activeSkipBloom = true;
+  }
+
   DPR = targetDpr;
   const w = window.innerWidth;
   const h = window.innerHeight;
@@ -355,13 +379,72 @@ function setQualityMode(mode) {
   saveSettings();
 }
 
+function syncBodyState() {
+  let next = 'playing';
+  if (!_bootReady) next = 'loading';
+  else if (settingsOpen) next = 'settings';
+  else if (!started) next = 'title';
+  else if (scoutActive) next = 'scout';
+  else if (replayActive) next = 'replay';
+  else if (physics && physics.state.crashed) next = 'crashed';
+  if (next !== _lastBodyState) {
+    _lastBodyState = next;
+    document.body.dataset.state = next;
+  }
+}
+
+function clearHeldInputs() {
+  if (!physics) return;
+  physics.keys.clear();
+  physics.touchSteer = 0;
+  physics.touchFore = 0;
+  physics.grabHeld = false;
+  physics.jumpHeld = false;
+  physics.freeLookHeld = false;
+  physics.touchPoleHeld = false;
+  physics._smoothKeySteer = 0;
+}
+
+function setZoneMenuOpen(open) {
+  const topLeftEl = document.querySelector('.top-left');
+  if (topLeftEl) topLeftEl.classList.toggle('open', !!open);
+  if (ui.btnZoneMenu) ui.btnZoneMenu.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function startRun({ lockPointer = false, pole = true } = {}) {
+  if (audio) audio.unlock();
+  const wasStarted = started;
+  started = true;
+  if (ui.startOverlay) ui.startOverlay.classList.add('hidden');
+  const activeEl = document.activeElement;
+  if (activeEl instanceof HTMLElement && activeEl !== canvas) {
+    activeEl.blur();
+  }
+  if (!wasStarted && pole && physics) {
+    physics.triggerPoleStroke(0, simTime, 0.85);
+  }
+  if (lockPointer) {
+    try {
+      if (canvas && canvas.requestPointerLock && document.pointerLockElement !== canvas) {
+        const res = canvas.requestPointerLock();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      }
+    } catch (_e) {}
+  }
+  syncBodyState();
+}
+
 function toggleSettings(forceVal = null) {
   settingsOpen = forceVal !== null ? !!forceVal : !settingsOpen;
-  if (ui.settingsPanel) ui.settingsPanel.classList.toggle('open', settingsOpen);
+  if (ui.settingsPanel) {
+    ui.settingsPanel.classList.toggle('open', settingsOpen);
+    ui.settingsPanel.setAttribute('aria-hidden', settingsOpen ? 'false' : 'true');
+  }
   if (ui.btnSettings) ui.btnSettings.classList.toggle('active', settingsOpen);
   if (settingsOpen && document.pointerLockElement === canvas && document.exitPointerLock) {
     try { document.exitPointerLock(); } catch (_e) {}
   }
+  syncBodyState();
 }
 
 function syncSettingsUI() {
@@ -380,7 +463,7 @@ function syncSettingsUI() {
   }
   if (ui.qualGroup) {
     ui.qualGroup.querySelectorAll('.seg-btn').forEach((b) => {
-      b.classList.toggle('active', b.dataset.q === settings.quality);
+      b.classList.toggle('active', b instanceof HTMLElement && b.dataset.q === settings.quality);
     });
   }
   if (ui.setVolSlider) ui.setVolSlider.value = String(Math.round(settings.volume * 100));
@@ -492,10 +575,7 @@ function pollGamepad(dt) {
   };
 
   if (!started && (Math.abs(lx) > 0.25 || Math.abs(ly) > 0.25 || btn(0) || btn(7))) {
-    audio.unlock();
-    started = true;
-    ui.startOverlay.classList.add('hidden');
-    physics.triggerPoleStroke(0, simTime, 0.85);
+    startRun({ lockPointer: false, pole: true });
   }
 
   physics.gamepadSteer = lx;
@@ -588,6 +668,7 @@ function exitSpecialModes() {
   inspectBodyView = null;
   ui.btnScout.classList.remove('active');
   ui.btnReplay.classList.remove('active');
+  syncBodyState();
 }
 
 function toggleScout(forceVal = null) {
@@ -598,10 +679,10 @@ function toggleScout(forceVal = null) {
     scoutPhase = 0;
     ui.btnScout.classList.add('active');
     if (!started) {
-      started = true;
-      ui.startOverlay.classList.add('hidden');
+      startRun({ lockPointer: false, pole: false });
     }
   }
+  syncBodyState();
 }
 
 function toggleReplay(forceVal = null) {
@@ -616,14 +697,15 @@ function toggleReplay(forceVal = null) {
     replayCursor = 0;
     ui.btnReplay.classList.add('active');
     if (!started) {
-      started = true;
-      ui.startOverlay.classList.add('hidden');
+      startRun({ lockPointer: false, pole: false });
     }
   }
+  syncBodyState();
 }
 
 function spawnAtZone(idx) {
   exitSpecialModes();
+  setZoneMenuOpen(false);
   const zones = terrainData.meta.dropZones;
   zoneIdx = ((idx % zones.length) + zones.length) % zones.length;
   const z = zones[zoneIdx];
@@ -648,6 +730,7 @@ function spawnAtZone(idx) {
   if (typeof _hasPrevCam !== 'undefined') _hasPrevCam = false;
   ui.zoneName.textContent = z.name.toUpperCase();
   document.querySelectorAll('.drop-btn').forEach((b, i) => b.classList.toggle('active', i === zoneIdx));
+  syncBodyState();
 }
 
 function emitSpindrift(dt, preset) {
@@ -760,6 +843,11 @@ function consumePhysicsEvents() {
   evs.length = 0;
 }
 
+const _scoutFocusXZ = new THREE.Vector2();
+const _focusXZ = new THREE.Vector2();
+const _compassEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+let _lastCompassHtml = '';
+
 function applyScoutCamera(phase) {
   const z = terrainData.meta.dropZones[zoneIdx];
   // Follow the real line vector toward traceEnd (or drop-zone compass yaw)
@@ -791,7 +879,7 @@ function applyScoutCamera(phase) {
   if (physics) physics.enforceCameraClearance(camera, 8.0, false);
   camera.fov = 66;
   camera.updateProjectionMatrix();
-  return new THREE.Vector2(cx + dx * 45, cz + dz * 45);
+  return _scoutFocusXZ.set(cx + dx * 45, cz + dz * 45);
 }
 
 function applyReplayFrame(dt) {
@@ -865,7 +953,7 @@ function applyReplayFrame(dt) {
 
 function updateCompass(refX, refZ) {
   if (!hudVisible || !terrainData?.meta?.peaks) return;
-  const camYaw = -(new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ').y);
+  const camYaw = -(_compassEuler.setFromQuaternion(camera.quaternion, 'YXZ').y);
   const halfFovRad = THREE.MathUtils.degToRad(camera.fov * 0.55 * camera.aspect * 0.58);
   const candidates = [];
   for (const pk of terrainData.meta.peaks) {
@@ -885,13 +973,16 @@ function updateCompass(refX, refZ) {
   const placed = [];
   let html = '';
   for (const c of candidates) {
-    if (c.pct < 16 || c.pct > 84) continue;
+    if (c.pct < 24 || c.pct > 76) continue;
     if (placed.some((p) => Math.abs(p - c.pct) < 36.0)) continue;
     placed.push(c.pct);
     const distKm = c.dist >= 1000 ? `${(c.dist / 1000).toFixed(1)}km` : `${Math.round(c.dist)}m`;
     html += `<div class="peak-pin" style="left:${c.pct.toFixed(1)}%"><span class="pk-tick"></span><span class="pk-name">${c.pk.name}</span><span class="pk-alt">${c.pk.altLabel} · ${distKm}</span></div>`;
   }
-  ui.compassRibbon.innerHTML = html;
+  if (html !== _lastCompassHtml) {
+    _lastCompassHtml = html;
+    ui.compassRibbon.innerHTML = html;
+  }
 }
 
 function updateHUD(nowSec, activeState, replayProg = 0) {
@@ -1626,21 +1717,24 @@ async function boot() {
     ui.dropMenu.innerHTML = '';
     terrainData.meta.dropZones.forEach((dz, i) => {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'drop-btn';
       btn.innerHTML = `<span class="k">${i + 1}</span><span class="lbl">${dz.name}</span><span class="alt">${Math.round(dz.elev)}m · ${dz.slopeDeg}°</span>`;
       btn.addEventListener('click', () => {
         spawnAtZone(i);
-        audio.unlock();
-        if (!started) {
-          started = true;
-          ui.startOverlay.classList.add('hidden');
-        }
+        startRun({ lockPointer: false, pole: false });
       });
       ui.dropMenu.appendChild(btn);
     });
 
-    // High-res 1536×1536 over 64×64 m (4.1 cm/px razor-sharp parallel twin tracks!)
-    trackBuffer = new SnowTrackBuffer(renderer, 64.0, 1536);
+    // High-res 1536×1536 over 64×64 m on hardware GPUs (512×512 on software WebGL for smooth CPU pacing)
+    trackBuffer = new SnowTrackBuffer(
+      renderer,
+      64.0,
+      isSoftwareGl ? 512 : 1536,
+      360.0,
+      isSoftwareGl ? 512 : 1024
+    );
     terrainSys = createTerrainSystem(terrainData, trackBuffer);
     scene.add(terrainSys.group);
 
@@ -1732,8 +1826,10 @@ async function boot() {
     }
 
     ui.loader.classList.add('hidden');
+    _bootReady = true;
+    syncBodyState();
 
-    window.__CHAMONIX_SIM__ = {
+    window['__CHAMONIX_SIM__'] = {
       getState: () => ({
         x: physics.state.x,
         y: physics.state.y,
@@ -1875,6 +1971,7 @@ function bindEvents() {
     camera.updateProjectionMatrix();
     post.resize(Math.round(w * DPR), Math.round(h * DPR));
     syncSettingsUI();
+    if (_bootReady) renderFrame(0, false);
   });
 
   const requestLockSafe = () => {
@@ -1904,15 +2001,22 @@ function bindEvents() {
     }
   });
 
+  window.addEventListener('blur', clearHeldInputs);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearHeldInputs();
+  });
+
   window.addEventListener('keydown', (e) => {
+    const isRangeTarget = e.target instanceof HTMLInputElement && e.target.type === 'range';
+    if (isRangeTarget && e.code !== 'Escape') return;
+
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
       e.preventDefault();
     }
     audio.unlock();
-    if (!started && ['KeyW', 'ArrowUp', 'Space', 'Enter', 'KeyF', 'KeyQ', 'KeyE'].includes(e.code)) {
-      started = true;
-      ui.startOverlay.classList.add('hidden');
-      physics.triggerPoleStroke(0, simTime, 0.85);
+    const isButtonTarget = e.target instanceof HTMLButtonElement;
+    if (!started && !settingsOpen && !isButtonTarget && ['KeyW', 'ArrowUp', 'Space', 'Enter', 'KeyF', 'KeyQ', 'KeyE'].includes(e.code)) {
+      startRun({ lockPointer: false, pole: true });
     }
     physics.keys.add(e.code);
 
@@ -1945,12 +2049,13 @@ function bindEvents() {
       }
     } else if (e.code === 'Escape') {
       if (settingsOpen) toggleSettings(false);
+      else if (document.querySelector('.top-left.open')) setZoneMenuOpen(false);
       else exitSpecialModes();
     } else if (e.code === 'KeyO') {
       toggleSettings();
     } else if (e.code === 'KeyR') {
       if (scoutActive || replayActive) exitSpecialModes();
-      else if (physics.state.crashed) physics.standUpHere();
+      else if (physics.state.crashed) { physics.standUpHere(); syncBodyState(); }
       else spawnAtZone(zoneIdx);
     } else if (e.code === 'KeyM') {
       const on = audio.toggleMute();
@@ -2025,12 +2130,7 @@ function bindEvents() {
         toggleSettings(false);
         return;
       }
-      audio.unlock();
-      if (!started) {
-        started = true;
-        ui.startOverlay.classList.add('hidden');
-      }
-      requestLockSafe();
+      startRun({ lockPointer: true, pole: false });
     }
   });
   window.addEventListener('mouseup', (e) => {
@@ -2039,12 +2139,14 @@ function bindEvents() {
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  if (ui.btnStart) {
+    ui.btnStart.addEventListener('click', (e) => {
+      e.stopPropagation();
+      startRun({ lockPointer: false, pole: true });
+    });
+  }
   ui.startOverlay.addEventListener('click', () => {
-    audio.unlock();
-    started = true;
-    ui.startOverlay.classList.add('hidden');
-    requestLockSafe();
-    physics.triggerPoleStroke(0, simTime, 0.85);
+    startRun({ lockPointer: true, pole: true });
   });
 
   ui.btnSound.addEventListener('click', () => {
@@ -2078,12 +2180,14 @@ function bindEvents() {
   if (ui.btnSettingsClose) ui.btnSettingsClose.addEventListener('click', () => toggleSettings(false));
   if (ui.qualGroup) {
     ui.qualGroup.addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
+      const target = e.target instanceof Element ? e.target : null;
+      const btn = target ? /** @type {HTMLElement | null} */ (target.closest('.seg-btn')) : null;
       if (btn && btn.dataset.q) setQualityMode(btn.dataset.q);
     });
   }
   if (ui.setVolSlider) {
     ui.setVolSlider.addEventListener('input', (e) => {
+      if (!(e.target instanceof HTMLInputElement)) return;
       audio.unlock();
       settings.volume = Math.max(0, Math.min(1, parseInt(e.target.value, 10) / 100));
       audio.setVolume(settings.volume);
@@ -2094,6 +2198,7 @@ function bindEvents() {
   }
   if (ui.setSensSlider) {
     ui.setSensSlider.addEventListener('input', (e) => {
+      if (!(e.target instanceof HTMLInputElement)) return;
       settings.lookSens = Math.max(0.4, Math.min(2.2, parseInt(e.target.value, 10) / 100));
       syncSettingsUI();
       saveSettings();
@@ -2156,12 +2261,7 @@ function bindEvents() {
   let lookLastX = 0;
   let lookLastY = 0;
   canvas.addEventListener('touchstart', (e) => {
-    audio.unlock();
-    if (!started) {
-      started = true;
-      ui.startOverlay.classList.add('hidden');
-      physics.triggerPoleStroke(0, simTime, 0.85);
-    }
+    startRun({ lockPointer: false, pole: true });
     const midX = window.innerWidth * 0.5;
     for (let i = 0; i < e.changedTouches.length; i++) {
       const t = e.changedTouches[i];
@@ -2210,14 +2310,15 @@ function bindEvents() {
 
   // Tap-to-toggle drop-zone menu (essential for mobile / touch screens)
   const topLeftEl = document.querySelector('.top-left');
-  const zonePillEl = document.querySelector('.zone-pill');
-  if (topLeftEl && zonePillEl) {
-    zonePillEl.addEventListener('click', (e) => {
+  if (topLeftEl && ui.btnZoneMenu) {
+    ui.btnZoneMenu.addEventListener('click', (e) => {
       e.stopPropagation();
-      topLeftEl.classList.toggle('open');
+      setZoneMenuOpen(!topLeftEl.classList.contains('open'));
     });
     document.addEventListener('click', (e) => {
-      if (!topLeftEl.contains(e.target)) topLeftEl.classList.remove('open');
+      if (e.target instanceof Node && !topLeftEl.contains(e.target)) {
+        setZoneMenuOpen(false);
+      }
     });
   }
 
@@ -2228,8 +2329,7 @@ function bindEvents() {
   if (btnTouchPole) {
     const startPole = (e) => {
       e.preventDefault(); e.stopPropagation();
-      audio.unlock();
-      if (!started) { started = true; ui.startOverlay.classList.add('hidden'); }
+      startRun({ lockPointer: false, pole: false });
       physics.touchPoleHeld = true;
       btnTouchPole.classList.add('active');
       physics.triggerPoleStroke(0, simTime, 1.0);
@@ -2246,8 +2346,7 @@ function bindEvents() {
   if (btnTouchSwitch) {
     const fireSwitch = (e) => {
       e.preventDefault(); e.stopPropagation();
-      audio.unlock();
-      if (!started) { started = true; ui.startOverlay.classList.add('hidden'); }
+      startRun({ lockPointer: false, pole: false });
       if (physics.state.grounded && !physics.state.crashed) {
         if (physics.toggleSwitch(simTime, false)) {
           audio.playPop(0.45);
@@ -2261,8 +2360,7 @@ function bindEvents() {
     let popReleaseTimer = null;
     btnTouchPop.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
-      audio.unlock();
-      if (!started) { started = true; ui.startOverlay.classList.add('hidden'); }
+      startRun({ lockPointer: false, pole: false });
       if (popReleaseTimer) { clearTimeout(popReleaseTimer); popReleaseTimer = null; }
       physics.jumpHeld = true;
       btnTouchPop.classList.add('active');
@@ -2361,7 +2459,7 @@ function renderFrame(dt, stepSim = true) {
 
   const camMode = CAM_MODES[camModeIdx].id;
   let activeState = s;
-  let focusXZ = new THREE.Vector2(s.x, s.z);
+  let focusXZ = _focusXZ.set(s.x, s.z);
   let isThirdPerson = false;
   let replayProg = 0;
 
@@ -2547,6 +2645,32 @@ function renderFrame(dt, stepSim = true) {
   });
 
   updateHUD(simTime, activeState, replayProg);
+  syncBodyState();
+}
+
+function afterDraw(cb) {
+  if (!isSoftwareGl || !gl2Context) {
+    cb();
+    return;
+  }
+  const sync = gl2Context.fenceSync(gl2Context.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl2Context.flush();
+  if (!sync) {
+    setTimeout(cb, 250);
+    return;
+  }
+  let polls = 0;
+  const check = () => {
+    polls++;
+    const status = gl2Context.clientWaitSync(sync, 0, 0);
+    if (status !== gl2Context.TIMEOUT_EXPIRED || polls > 400) {
+      gl2Context.deleteSync(sync);
+      setTimeout(cb, 250);
+    } else {
+      setTimeout(check, 5);
+    }
+  };
+  setTimeout(check, 5);
 }
 
 function frameLoop(now) {
@@ -2567,7 +2691,7 @@ function frameLoop(now) {
   }
 
   // Auto-adaptive resolution & post-FX governor for integrated GPUs / Chromebooks
-  if (settings.quality === 'auto' && !autoCaptureMode && !pausedSim && started) {
+  if (settings.quality === 'auto' && !autoCaptureMode && !pausedSim && started && !isSoftwareGl) {
     autoFpsFrames++;
     autoFpsAccum += dt;
     if (autoFpsAccum >= 2.4) {
@@ -2596,7 +2720,11 @@ function frameLoop(now) {
   }
 
   renderFrame(dt, true);
-  requestAnimationFrame(frameLoop);
+  if (isSoftwareGl && !autoCaptureMode) {
+    afterDraw(() => requestAnimationFrame(frameLoop));
+  } else {
+    requestAnimationFrame(frameLoop);
+  }
 }
 
 boot();

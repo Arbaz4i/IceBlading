@@ -22,7 +22,7 @@ export const SURFACE_TYPES = {
 };
 
 // Reconstruct 16-bit elevation (R=hi, G=lo) + AO (B) from compact 2D MED-predicted lossless WebP residual + AO WebP!
-function decodeMedDem(resRGBA, aoRGBA, w, h, step, escapes) {
+export function decodeMedDem(resRGBA, aoRGBA, w, h, step, escapes) {
   const n = w * h;
   const hq = new Int32Array(n);
   let escPtr = 0;
@@ -93,7 +93,10 @@ function loadImagePixels(url) {
       const data = ctx.getImageData(0, 0, img.width, img.height).data;
       resolve({ img, data, width: img.width, height: img.height });
     };
-    img.onerror = (e) => reject(new Error(`Failed to load ${url.slice(0, 64)}: ${e?.message || e}`));
+    img.onerror = (e) => {
+      const msg = (e && typeof e === 'object' && 'message' in e) ? e.message : String(e);
+      reject(new Error(`Failed to load ${url.slice(0, 64)}: ${msg}`));
+    };
     img.src = url;
   });
 }
@@ -126,7 +129,10 @@ function loadRepeatTexture(url, srgb = false) {
       tex.needsUpdate = true;
       resolve(tex);
     };
-    img.onerror = (e) => reject(new Error(`Failed to load texture ${url.slice(0, 64)}: ${e?.message || e}`));
+    img.onerror = (e) => {
+      const msg = (e && typeof e === 'object' && 'message' in e) ? e.message : String(e);
+      reject(new Error(`Failed to load texture ${url.slice(0, 64)}: ${msg}`));
+    };
     img.src = url;
   });
 }

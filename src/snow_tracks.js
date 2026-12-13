@@ -10,6 +10,8 @@
  */
 import * as THREE from 'three';
 
+const _prevClearColor = new THREE.Color();
+
 export class SnowTrackBuffer {
   constructor(renderer, worldSpan = 64.0, resolution = 1536, macroSpan = 360.0, macroRes = 1024) {
     this.renderer = renderer;
@@ -150,11 +152,14 @@ export class SnowTrackBuffer {
     this.macroOriginZ = z;
     this.initialized = true;
     const prevTarget = this.renderer.getRenderTarget();
+    this.renderer.getClearColor(_prevClearColor);
+    const prevClearAlpha = this.renderer.getClearAlpha();
     this.renderer.setClearColor(0x000000, 0);
     for (const rt of [this.rtA, this.rtB, this.macroA, this.macroB]) {
       this.renderer.setRenderTarget(rt);
       this.renderer.clear(true, false, false);
     }
+    this.renderer.setClearColor(_prevClearColor, prevClearAlpha);
     this.renderer.setRenderTarget(prevTarget);
   }
 

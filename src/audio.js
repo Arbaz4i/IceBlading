@@ -23,7 +23,7 @@ export class SkiAudioEngine {
 
   init() {
     if (this.ctx) return;
-    const AC = window.AudioContext || window.webkitAudioContext;
+    const AC = window.AudioContext || window['webkitAudioContext'];
     if (!AC) return;
     const ctx = new AC();
     this.ctx = ctx;

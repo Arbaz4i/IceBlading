@@ -15,11 +15,45 @@ import { SURFACE_TYPES } from './terrain_data.js';
 
 const GRAVITY = 9.81;
 
-function wrapAngle(a) {
+export function wrapAngle(a) {
   let r = a;
   while (r > Math.PI) r -= Math.PI * 2;
   while (r < -Math.PI) r += Math.PI * 2;
   return r;
+}
+
+export function computeFallAngleDeg(gx, gz, yaw) {
+  const gHoriz = Math.hypot(gx, gz);
+  if (gHoriz <= 0.025) return 0;
+  const fYaw = Math.atan2(-gx, gz);
+  return THREE.MathUtils.radToDeg(wrapAngle(fYaw - yaw));
+}
+
+export function evaluateAirLanding({
+  tiltErrDeg,
+  impactNormalSpeed,
+  crossErrDeg,
+  upAlign,
+  hSpd,
+  bigAir,
+  surfaceId,
+  signedTravelDot,
+}) {
+  const maxImpact = surfaceId === 'powder' ? 21.5 : (surfaceId === 'packed' || surfaceId === 'corn' ? 16.5 : 13.0);
+  const maxTilt = surfaceId === 'powder' ? 58.0 : (surfaceId === 'ice' || surfaceId === 'granite' ? 38.0 : 48.0);
+  const maxCross = surfaceId === 'powder' ? 68.0 : (surfaceId === 'ice' ? 42.0 : 54.0);
+
+  if (tiltErrDeg > maxTilt || impactNormalSpeed > maxImpact || (bigAir && crossErrDeg > maxCross && hSpd > 11)) {
+    let reason = 'OVER-ROTATED LANDING';
+    if (impactNormalSpeed > maxImpact) reason = `FLAT IMPACT (${impactNormalSpeed.toFixed(0)} m/s)`;
+    else if (crossErrDeg > maxCross) reason = `CAUGHT EDGE (${crossErrDeg.toFixed(0)}° CROSS-LINE)`;
+    else if (upAlign < 0) reason = 'INVERTED IMPACT';
+    return { crashed: true, reason, landedSwitch: false, sketchy: false, maxImpact, maxTilt, maxCross };
+  }
+
+  const landedSwitch = signedTravelDot < -0.35;
+  const sketchy = tiltErrDeg > maxTilt * 0.65 || impactNormalSpeed > maxImpact * 0.72 || crossErrDeg > maxCross * 0.72;
+  return { crashed: false, reason: '', landedSwitch, sketchy, maxImpact, maxTilt, maxCross };
 }
 
 export class SkiPhysics {
@@ -181,6 +215,18 @@ export class SkiPhysics {
     this._tmpRight = new THREE.Vector3();
     this._tmpVel = new THREE.Vector3();
     this._tmpPushDir = new THREE.Vector3();
+    this._tmpBasisMat = new THREE.Matrix4();
+    this._tmpTrueUp = new THREE.Vector3();
+    this._tmpNegFwd = new THREE.Vector3();
+    this._tmpQuatStep = new THREE.Quaternion();
+    this._tmpFwdWorld = new THREE.Vector3();
+    this._tmpSkiUp = new THREE.Vector3();
+    this._tmpSkiFwd = new THREE.Vector3();
+    this._tmpHVel = new THREE.Vector3();
+    this._tmpTravelDir = new THREE.Vector3();
+    this._tmpSkiFlat = new THREE.Vector3();
+    this._tmpEyeLocal = new THREE.Vector3();
+    this._tmpAirPitchQuat = new THREE.Quaternion();
 
     this._tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     this._camFwdTmp = new THREE.Vector3();
@@ -267,13 +313,7 @@ export class SkiPhysics {
     s.scissorSpread = 0;
     s.bowWave = 0;
     s.edgeDeg = 0;
-    const gHoriz = Math.hypot(t.gx, t.gz);
-    if (gHoriz > 0.025) {
-      const fYaw = Math.atan2(-t.gx, t.gz);
-      s.fallAngleDeg = THREE.MathUtils.radToDeg(wrapAngle(fYaw - s.yaw));
-    } else {
-      s.fallAngleDeg = 0;
-    }
+    s.fallAngleDeg = computeFallAngleDeg(t.gx, t.gz, s.yaw);
     s.uphillEdge = 0;
     s.sideslip = 0;
     s.washOut = 0;
@@ -603,12 +643,12 @@ export class SkiPhysics {
   _updateGroundedQuaternion(dt = 0) {
     const s = this.state;
     const up = this._smoothNormal;
-    const rawFwd = new THREE.Vector3(Math.sin(s.yaw), 0, -Math.cos(s.yaw));
-    const fwd = rawFwd.clone().addScaledVector(up, -rawFwd.dot(up)).normalize();
-    const right = new THREE.Vector3().crossVectors(fwd, up).normalize();
-    const trueUp = new THREE.Vector3().crossVectors(right, fwd).normalize();
+    const rawFwd = this._tmpPushDir.set(Math.sin(s.yaw), 0, -Math.cos(s.yaw));
+    const fwd = this._tmpFwd.copy(rawFwd).addScaledVector(up, -rawFwd.dot(up)).normalize();
+    const right = this._tmpRight.crossVectors(fwd, up).normalize();
+    const trueUp = this._tmpTrueUp.crossVectors(right, fwd).normalize();
 
-    const m = new THREE.Matrix4().makeBasis(right, trueUp, fwd.clone().negate());
+    const m = this._tmpBasisMat.makeBasis(right, trueUp, this._tmpNegFwd.copy(fwd).negate());
     if (this._landingQuatBlend > 0.001 && dt > 0) {
       this._tmpQuatTarget.setFromRotationMatrix(m);
       this._landingQuatBlend = Math.max(0, this._landingQuatBlend - dt * 7.2);
@@ -672,7 +712,7 @@ export class SkiPhysics {
     });
   }
 
-  _stepAvalanche(dt, s) {
+  _stepAvalanche(dt, s, time = 0) {
     const a = this.avalanche;
     if (a.cooldown > 0) a.cooldown = Math.max(0, a.cooldown - dt);
     if (!a.active) {
@@ -718,7 +758,7 @@ export class SkiPhysics {
       s.faceShotIntensity = Math.min(1.0, s.faceShotIntensity + dt * 3.8);
       if (a.frontDist >= along + 3.0 && !a.engulfed) {
         a.engulfed = true;
-        this._triggerCrash('ENGULFED BY SLAB AVALANCHE', this.terrainData.sampleTerrain(s.x, s.z), 18.0);
+        this._triggerCrash('ENGULFED BY SLAB AVALANCHE', this.terrainData.sampleTerrain(s.x, s.z), 18.0, time);
       }
     }
   }
@@ -758,7 +798,7 @@ export class SkiPhysics {
     this._smoothNormal.lerp(s.normal, Math.min(1, dt * 16)).normalize();
 
     // Update dynamic Slab Avalanche propagation
-    this._stepAvalanche(dt, s);
+    this._stepAvalanche(dt, s, time);
 
     // Decay transient visual effects & integrate critically-damped landing suspension ODE
     s.faceShotIntensity = Math.max(0, s.faceShotIntensity - dt * 2.40);
@@ -812,9 +852,8 @@ export class SkiPhysics {
       s.y = nt.y + 0.35;
       s.speed = Math.hypot(s.vx, s.vz);
       const spinScale = Math.min(1, s.speed / 6.0);
-      const qStep = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(dt * 4.8 * spinScale, dt * 2.6 * spinScale, dt * 5.2 * spinScale)
-      );
+      this._tmpEuler.set(dt * 4.8 * spinScale, dt * 2.6 * spinScale, dt * 5.2 * spinScale, 'XYZ');
+      const qStep = this._tmpQuatStep.setFromEuler(this._tmpEuler);
       s.quat.multiply(qStep);
       s.sprayRate = spinScale * 1.4;
       if (spinScale > 0.15) {
@@ -1703,14 +1742,13 @@ export class SkiPhysics {
     s.airPitch += s.angPitch * dt;
     s.airRoll += s.angRoll * dt;
 
-    const dq = new THREE.Quaternion().setFromEuler(
-      new THREE.Euler(s.angPitch * dt, -s.angYaw * dt, -s.angRoll * dt, 'YXZ')
-    );
+    this._tmpEuler.set(s.angPitch * dt, -s.angYaw * dt, -s.angRoll * dt, 'YXZ');
+    const dq = this._tmpQuatStep.setFromEuler(this._tmpEuler);
     s.quat.multiply(dq).normalize();
     this._airBodyQuat.multiply(dq).normalize();
     s.bodyQuat.copy(this._airBodyQuat);
 
-    const fwdWorld = new THREE.Vector3(0, 0, -1).applyQuaternion(s.quat);
+    const fwdWorld = this._tmpFwdWorld.set(0, 0, -1).applyQuaternion(s.quat);
     if (Math.hypot(fwdWorld.x, fwdWorld.z) > 0.25) {
       s.yaw = Math.atan2(fwdWorld.x, -fwdWorld.z);
     }
@@ -1718,22 +1756,22 @@ export class SkiPhysics {
     if (s.y <= groundT.y) {
       s.y = groundT.y;
       s.grounded = true;
-      const n = new THREE.Vector3(groundT.nx, groundT.ny, groundT.nz);
-      const vel = new THREE.Vector3(s.vx, s.vy, s.vz);
+      const n = this._tmpGrav.set(groundT.nx, groundT.ny, groundT.nz);
+      const vel = this._tmpVel.set(s.vx, s.vy, s.vz);
       const impactNormalSpeed = Math.max(0, -vel.dot(n));
 
-      const skiUp = new THREE.Vector3(0, 1, 0).applyQuaternion(s.quat);
-      const skiFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(s.quat);
+      const skiUp = this._tmpSkiUp.set(0, 1, 0).applyQuaternion(s.quat);
+      const skiFwd = this._tmpSkiFwd.set(0, 0, -1).applyQuaternion(s.quat);
       const upAlign = skiUp.dot(n);
       const tiltErrDeg = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(upAlign, -1, 1)));
 
-      const hVel = vel.clone().addScaledVector(n, -vel.dot(n));
+      const hVel = this._tmpHVel.copy(vel).addScaledVector(n, -vel.dot(n));
       const hSpd = hVel.length();
       let crossErrDeg = 0;
       let signedTravelDot = 1.0;
       if (hSpd > 3.0) {
-        const travelDir = hVel.clone().normalize();
-        const skiFlat = skiFwd.clone().addScaledVector(n, -skiFwd.dot(n));
+        const travelDir = this._tmpTravelDir.copy(hVel).normalize();
+        const skiFlat = this._tmpSkiFlat.copy(skiFwd).addScaledVector(n, -skiFwd.dot(n));
         if (skiFlat.length() > 0.1) {
           skiFlat.normalize();
           signedTravelDot = skiFlat.dot(travelDir);
@@ -1742,27 +1780,29 @@ export class SkiPhysics {
       }
 
       const surf = groundT.surface;
-      const maxImpact = surf.id === 'powder' ? 21.5 : (surf.id === 'packed' || surf.id === 'corn' ? 16.5 : 13.0);
-      const maxTilt = surf.id === 'powder' ? 58.0 : (surf.id === 'ice' || surf.id === 'granite' ? 38.0 : 48.0);
-      const maxCross = surf.id === 'powder' ? 68.0 : (surf.id === 'ice' ? 42.0 : 54.0);
-
       const bigAir = s.airTime > 0.42 && s.peakAirHeight > 0.72;
+      const landing = evaluateAirLanding({
+        tiltErrDeg,
+        impactNormalSpeed,
+        crossErrDeg,
+        upAlign,
+        hSpd,
+        bigAir,
+        surfaceId: surf.id,
+        signedTravelDot,
+      });
 
-      if (tiltErrDeg > maxTilt || impactNormalSpeed > maxImpact || (bigAir && crossErrDeg > maxCross && hSpd > 11)) {
-        let reason = 'OVER-ROTATED LANDING';
-        if (impactNormalSpeed > maxImpact) reason = `FLAT IMPACT (${impactNormalSpeed.toFixed(0)} m/s)`;
-        else if (crossErrDeg > maxCross) reason = `CAUGHT EDGE (${crossErrDeg.toFixed(0)}° CROSS-LINE)`;
-        else if (upAlign < 0) reason = 'INVERTED IMPACT';
-        this._triggerCrash(reason, groundT, impactNormalSpeed);
+      if (landing.crashed) {
+        this._triggerCrash(landing.reason, groundT, impactNormalSpeed, time);
         return;
       }
 
       // Clean Switch (fakie) landing detection!
       const wasSwitch = s.isSwitch;
-      const landedSwitch = signedTravelDot < -0.35;
+      const landedSwitch = landing.landedSwitch;
       s.isSwitch = landedSwitch;
 
-      const sketchy = tiltErrDeg > maxTilt * 0.65 || impactNormalSpeed > maxImpact * 0.72 || crossErrDeg > maxCross * 0.72;
+      const sketchy = landing.sketchy;
       s.lastLandingQuality = sketchy ? 'SKETCHY' : 'STOMPED';
       if (sketchy) {
         s.vx *= 0.72; s.vz *= 0.72;
@@ -1773,7 +1813,7 @@ export class SkiPhysics {
         s.camShake = Math.min(0.55, impactNormalSpeed * 0.04);
       }
 
-      const newVel = new THREE.Vector3(s.vx, s.vy, s.vz);
+      const newVel = this._tmpVel.set(s.vx, s.vy, s.vz);
       newVel.addScaledVector(n, -newVel.dot(n));
       s.vx = newVel.x; s.vy = newVel.y; s.vz = newVel.z;
 
@@ -1832,14 +1872,14 @@ export class SkiPhysics {
     }
   }
 
-  _triggerCrash(reason, groundT, impact) {
+  _triggerCrash(reason, groundT, impact, time = 0) {
     const s = this.state;
     s.crashed = true;
     s.crashTimer = 0;
     s.crashReason = reason;
     s.lastLandingQuality = 'WIPEOUT';
     s.lastTrickText = `WIPEOUT · ${reason}`;
-    s.lastTrickTime = performance.now() * 0.001;
+    s.lastTrickTime = time;
     s.faceShotIntensity = 0.72;
     s.camShake = 1.0;
     s.vx *= 0.55; s.vz *= 0.55; s.vy = 0;
@@ -1872,7 +1912,7 @@ export class SkiPhysics {
         s.z = c.z + nz * minD;
         const vn = s.vx * nx + s.vz * nz;
         if (vn < -10.5) {
-          this._triggerCrash(`STRUCK ${c.kind.toUpperCase()}`, this.terrainData.sampleTerrain(s.x, s.z), -vn);
+          this._triggerCrash(`STRUCK ${c.kind.toUpperCase()}`, this.terrainData.sampleTerrain(s.x, s.z), -vn, time);
           return;
         } else if (vn < 0) {
           s.vx -= nx * vn * 1.35;
@@ -1914,7 +1954,7 @@ export class SkiPhysics {
     const eyeHeight = (isChesty
       ? (1.20 - s.crouch * 0.24 - landDrop)
       : (1.63 - s.crouch * 0.36 - landDrop)) + poleBob + switchHopLift;
-    const localEye = new THREE.Vector3(0, eyeHeight, isChesty ? -0.14 : -0.06);
+    const localEye = this._tmpEyeLocal.set(0, eyeHeight, isChesty ? -0.14 : -0.06);
 
     if (s.crashed) {
       localEye.set(0, 0.56, 0);
@@ -2046,9 +2086,8 @@ export class SkiPhysics {
       this._smoothSlopePitch += (targetAirSlopePitch - this._smoothSlopePitch) * Math.min(1, dt * 3.0);
       this._smoothCamRoll *= Math.exp(-dt * 4.5);
 
-      const qPitchTilt = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(viewPitch, -this.lookYawOff, this._smoothCamRoll, 'YXZ')
-      );
+      this._tmpEuler.set(viewPitch, -this.lookYawOff, this._smoothCamRoll, 'YXZ');
+      const qPitchTilt = this._tmpAirPitchQuat.setFromEuler(this._tmpEuler);
       camera.quaternion.copy(this._airBodyQuat).multiply(qPitchTilt);
       this.enforceCameraClearance(camera, 0.60, true);
     }

@@ -1007,7 +1007,8 @@ export function createTerrainSystem(terrainData, trackBuffer) {
       sharedUniforms.uValleyCloudDensity.value = preset.valleyCloudDensity;
       sharedUniforms.uCloudShadowStrength.value = preset.cloudShadowStrength;
       sharedUniforms.uSparkleIntensity.value = preset.sparkleIntensity;
-      sharedUniforms.uHorizonBlend.value.set(...preset.horizonBlend);
+      const hb = preset.horizonBlend;
+      sharedUniforms.uHorizonBlend.value.set(hb[0], hb[1], hb[2], hb[3]);
       sharedUniforms.uStorm.value = preset.id === 'storm' ? 1.0 : 0.0;
       sharedUniforms.uTwilight.value = preset.id === 'alpenglow' ? 1.0 : (preset.id === 'morning' ? 0.18 : 0.0);
       sharedUniforms.uTrackTex.value = trackBuf.texture;

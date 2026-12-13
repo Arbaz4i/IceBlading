@@ -2136,7 +2136,8 @@ export function createAlpineProps(terrainData) {
       sharedUniforms.uCloudShadowStrength.value = preset.cloudShadowStrength;
       sharedUniforms.uValleyCloudAlt.value = preset.valleyCloudAlt;
       sharedUniforms.uValleyCloudDensity.value = preset.valleyCloudDensity;
-      sharedUniforms.uHorizonBlend.value.set(...preset.horizonBlend);
+      const hb = preset.horizonBlend;
+      sharedUniforms.uHorizonBlend.value.set(hb[0], hb[1], hb[2], hb[3]);
       sharedUniforms.uFogColor.value.copy(preset.fogColor);
       sharedUniforms.uFogDensity.value = preset.fogDensity;
       sharedUniforms.uStorm.value = preset.id === 'storm' ? 1.0 : 0.0;

@@ -534,7 +534,7 @@ export function evalSkiHalfWidth(t) {
   return THREE.MathUtils.lerp(w2, smooth, capMask);
 }
 
-function evalRockerY(t) {
+export function evalRockerY(t) {
   // Progressive early-rise twin-tip rocker (sleek low snow-hugging freestyle profile!)
   const tipCurve = t > 0.72 ? Math.pow((t - 0.72) / 0.28, 2.18) * 0.092 : 0;
   const tailCurve = t < 0.19 ? Math.pow((0.19 - t) / 0.19, 2.08) * 0.052 : 0;
