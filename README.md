@@ -24,13 +24,13 @@ IceBlading is a fast-paced, responsive ice-skiing arcade game built for seamless
 ##  🚀 Getting Started
 
 # bash
-# Clone the repository
+Clone the repository
 git clone https://github.com/Arbaz4i/IceBlading.git
 
-# Navigate to the project directory
+Navigate to the project directory
 cd IceBlading
 
-# Open index.html in your browser or start a local dev server
+Open index.html in your browser or start a local dev server
 Use code with caution.
 
 # 🤝 Contributing
