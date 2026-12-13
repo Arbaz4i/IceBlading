@@ -16,7 +16,7 @@ IceBlading is a fast-paced, responsive ice-skiing arcade game built for seamless
 2. Boost / Jump: Press Spacebar or swipe up to clear low obstacles and gain speed bursts.
 3. Survive: Avoid hazards and keep your momentum alive to beat your personal best.
 
-##🛠️ Tech Stack
+## 🛠️ Tech Stack
 
 • Frontend: HTML5 Canvas / CSS3 (Responsive Grid & Flexbox) / JavaScript (ES6+)
 • Styling: Mobile-first responsive media queries
